@@ -1,0 +1,156 @@
+# PIPELINE DEFINITION
+# Name: btc-7day-forecast
+# Description: Ingest BTC-USD data, build features, train forecaster
+# Inputs:
+#    mape_threshold: float [Default: 15.0]
+#    years: int [Default: 3.0]
+components:
+  comp-build-features:
+    executorLabel: exec-build-features
+    inputDefinitions:
+      artifacts:
+        raw_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+    outputDefinitions:
+      artifacts:
+        features:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-ingest-data:
+    executorLabel: exec-ingest-data
+    inputDefinitions:
+      parameters:
+        years:
+          parameterType: NUMBER_INTEGER
+    outputDefinitions:
+      artifacts:
+        raw_data:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+  comp-train-model:
+    executorLabel: exec-train-model
+    inputDefinitions:
+      artifacts:
+        features:
+          artifactType:
+            schemaTitle: system.Dataset
+            schemaVersion: 0.0.1
+      parameters:
+        mape_threshold:
+          parameterType: NUMBER_DOUBLE
+    outputDefinitions:
+      artifacts:
+        metrics_out:
+          artifactType:
+            schemaTitle: system.Artifact
+            schemaVersion: 0.0.1
+        model:
+          artifactType:
+            schemaTitle: system.Model
+            schemaVersion: 0.0.1
+deploymentSpec:
+  executors:
+    exec-build-features:
+      container:
+        args:
+        - mkdir -p /tmp/d && cp $0 /tmp/d/btc_raw.csv && cd /app/src && DATA_DIR=/tmp/d
+          python -c 'import train_forecast as t; t.preprocess()' && mkdir -p $(dirname
+          $1) && cp /tmp/d/btc_features.csv $1
+        - '{{$.inputs.artifacts[''raw_data''].path}}'
+        - '{{$.outputs.artifacts[''features''].path}}'
+        command:
+        - sh
+        - -c
+        image: docker.io/YOUR_DOCKERHUB_USER/btc-forecast-api:latest
+    exec-ingest-data:
+      container:
+        args:
+        - mkdir -p /tmp/d && cd /app/src && DATA_DIR=/tmp/d python etl_fetch.py --years
+          $0 && mkdir -p $(dirname $1) && cp /tmp/d/btc_raw.csv $1
+        - '{{$.inputs.parameters[''years'']}}'
+        - '{{$.outputs.artifacts[''raw_data''].path}}'
+        command:
+        - sh
+        - -c
+        image: docker.io/YOUR_DOCKERHUB_USER/btc-forecast-api:latest
+    exec-train-model:
+      container:
+        args:
+        - mkdir -p /tmp/d /tmp/m && cp $0 /tmp/d/btc_raw.csv && cd /app/src && DATA_DIR=/tmp/d
+          MODEL_DIR=/tmp/m python train_forecast.py --mape-threshold $2 && mkdir -p
+          $(dirname $1) $(dirname $3) && cp /tmp/m/model.joblib $1 && cp /tmp/m/metrics.json
+          $3
+        - '{{$.inputs.artifacts[''features''].path}}'
+        - '{{$.outputs.artifacts[''model''].path}}'
+        - '{{$.inputs.parameters[''mape_threshold'']}}'
+        - '{{$.outputs.artifacts[''metrics_out''].path}}'
+        command:
+        - sh
+        - -c
+        image: docker.io/YOUR_DOCKERHUB_USER/btc-forecast-api:latest
+pipelineInfo:
+  description: Ingest BTC-USD data, build features, train forecaster
+  name: btc-7day-forecast
+root:
+  dag:
+    tasks:
+      build-features:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-build-features
+        dependentTasks:
+        - ingest-data
+        inputs:
+          artifacts:
+            raw_data:
+              taskOutputArtifact:
+                outputArtifactKey: raw_data
+                producerTask: ingest-data
+        taskInfo:
+          name: build-features
+      ingest-data:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-ingest-data
+        inputs:
+          parameters:
+            years:
+              componentInputParameter: years
+        taskInfo:
+          name: ingest-data
+      train-model:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-train-model
+        dependentTasks:
+        - build-features
+        inputs:
+          artifacts:
+            features:
+              taskOutputArtifact:
+                outputArtifactKey: features
+                producerTask: build-features
+          parameters:
+            mape_threshold:
+              componentInputParameter: mape_threshold
+        taskInfo:
+          name: train-model
+  inputDefinitions:
+    parameters:
+      mape_threshold:
+        defaultValue: 15.0
+        isOptional: true
+        parameterType: NUMBER_DOUBLE
+      years:
+        defaultValue: 3.0
+        isOptional: true
+        parameterType: NUMBER_INTEGER
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.18.3

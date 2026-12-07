@@ -1,0 +1,96 @@
+# Local integration stack: Flask API + Postgres + Airflow (webserver & scheduler)
+# Usage: docker compose up --build   (Airflow UI: http://localhost:8080  admin/admin)
+x-airflow: &airflow
+  build:
+    context: .
+    dockerfile: airflow/Dockerfile
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__WEBSERVER__WEB_SERVER_MASTER_TIMEOUT: "900"
+    AIRFLOW__WEBSERVER__WEB_SERVER_WORKER_TIMEOUT: "900"
+    MAPE_THRESHOLD: "30"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    DATA_DIR: /opt/airflow/shared/data
+    MODEL_DIR: /opt/airflow/shared/models
+    API_URL: http://btc-api:5000
+    RELOAD_TOKEN: change-me
+    PYTHONPATH: /opt/airflow/src
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./src:/opt/airflow/src
+    - shared-models:/opt/airflow/shared/models
+    - shared-data:/opt/airflow/shared/data
+  depends_on:
+    postgres:
+      condition: service_healthy
+    perms:
+      condition: service_completed_successfully
+
+services:
+  perms:                      # makes shared volumes writable for both API (uid 10001) and Airflow (uid 50000)
+    image: busybox
+    command: sh -c "chmod -R 777 /models /data"
+    volumes:
+      - shared-models:/models
+      - shared-data:/data
+    restart: "no"
+
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 10
+
+  btc-api:
+    build:
+      context: .
+      dockerfile: app/Dockerfile
+    ports:
+      - "5000:5000"
+    environment:
+      MODEL_STAGE: production
+      LOG_LEVEL: INFO
+      RELOAD_TOKEN: change-me
+    volumes:
+      - shared-models:/app/models
+    depends_on:
+      perms:
+        condition: service_completed_successfully
+
+  airflow-init:
+    <<: *airflow
+    command: >
+      bash -c "airflow db migrate &&
+      airflow users create --username admin --password admin
+      --firstname a --lastname b --role Admin --email a@b.c || true"
+    restart: "no"
+
+  airflow-webserver:
+    <<: *airflow
+    command: airflow webserver
+    ports:
+      - "8080:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow
+    command: airflow scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  shared-models:
+  shared-data:
